@@ -167,6 +167,10 @@ input:focus,textarea:focus,select:focus,button:focus-visible{outline:3px solid #
 #keyhint{margin-top:14px;text-align:center;color:var(--soft);font-weight:700;font-size:14px}
 
 /* usuarios */
+.urow .dirCode{display:flex;align-items:center;flex-wrap:wrap;gap:4px 9px;margin-top:5px;color:#38567b;font-size:13px;font-weight:600}
+.dirCode code{background:#edf4ff;border:1px solid #c8dbfa;color:#163e94;border-radius:7px;padding:4px 7px;font:bold 15px monospace;letter-spacing:.09em;user-select:all}
+.dirCode .link{font-size:13px;padding:6px 2px}
+.urow .body{overflow-wrap:anywhere}
 .urow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 14px;border:2px solid var(--line);border-radius:var(--r);background:#fff;margin-bottom:10px}
 .urow .body{flex:1;min-width:150px}
 .urow select{width:auto;padding:8px}
@@ -1867,6 +1871,14 @@ const S={ready:false,user:null,profile:null,fatal:'',courses:[],activeCourseId:n
 const role=()=>S.profile?.role;
 const isAdmin=()=>role()==='admin';
 const isStaff=()=>isAdmin()||role()==='docente';
+function directoryCode(u){
+ if(!isStaff()||!['estudiante','docente'].includes(u.role))return '';
+ const code=u.shortCode;
+ if(!code)return '<span class="dirCode s">Código pendiente de asignación</span>';
+ if(typeof code!=='string'||!/^[A-Z0-9]{6}$/.test(code))return '<span class="dirCode s">Código no válido</span>';
+ return `<span class="dirCode"><span>Código de usuario</span><code>${code}</code><button type="button" class="link" data-act="copyDirectoryCode" data-code="${code}" aria-label="Copiar código de ${esc(u.name)}">Copiar</button></span>`;
+}
+
 const canUse=()=>!!(S.user&&S.profile);
 const courseContentNames=new Set(['foro','act','tests','test','testedit','uni']);
 const activeCourse=()=>S.courses.find(c=>c.id===S.activeCourseId)||null;
@@ -2574,7 +2586,7 @@ const VIEWS={
         ${mi('latex','blue','integral','Compilador LaTeX','Escribe, compila y descarga documentos')}
         ${mi('calculadora','purple','calculator','Calculadora matemática','Resuelve problemas con explicaciones paso a paso')}
         ${mi('racha/'+firstUnit(),'red','flame','Camino de racha','Practica integrales y conserva tu avance')}
-        ${isStaff()?mi('usuarios','ink','users','Usuarios','Consulta las cuentas registradas'):''}
+        ${isStaff()?mi('usuarios','ink','users','Usuarios','Consulta las cuentas y sus códigos'):''}
       </nav>`;
   },
 
@@ -2600,7 +2612,7 @@ const VIEWS={
         ${link('foro','red','forum','Foros','Preguntas y conversaciones')}
         ${link('tests','amber','test','Test evaluativos','Pruebas y resultados')}
       </nav>
-      ${manage?`<p class="s">Código del curso: <b>${esc(c.shortCode||'Generando…')}</b></p><div class="panel"><label for="memberCode">Añadir por código personal</label><div class="row"><input id="memberCode" placeholder="Código de la persona"><button class="btn btn-primary" data-act="addMemberCode">Añadir</button></div><label for="memberExcel">Importar códigos desde Excel (columna A)</label><input id="memberExcel" type="file" accept=".xlsx,.xls,.csv"><button class="btn btn-ghost" data-act="importMembers">Añadir estudiantes del archivo</button><div id="joinRequests"></div></div><p class="label">Estudiantes de este grupo (${members.size})</p><div class="panel"><p class="s" style="margin-bottom:10px">Añade o retira estudiantes. Solo quienes estén en esta lista podrán entrar al contenido del curso.</p>${students.length?students.map(u=>`<div class="urow"><span class="avatar">${ini(u.name)}</span><span class="body"><strong>${esc(u.name)}</strong><br><span class="s">${esc(u.email)}</span></span><button class="btn ${members.has(u.id)?'btn-ghost':'btn-green'} btn-sm" data-act="courseMember" data-uid="${u.id}" data-add="${members.has(u.id)?'0':'1'}">${members.has(u.id)?'Quitar':'Añadir'}</button></div>`).join(''):empty('Todavía no hay estudiantes registrados.')}</div>`:''}`;
+      ${manage?`<p class="s">Código del curso: <b>${esc(c.shortCode||'Generando…')}</b></p><div class="panel"><label for="memberCode">Añadir por código personal</label><div class="row"><input id="memberCode" placeholder="Código de la persona"><button class="btn btn-primary" data-act="addMemberCode">Añadir</button></div><label for="memberExcel">Importar códigos desde Excel (columna A)</label><input id="memberExcel" type="file" accept=".xlsx,.xls,.csv"><button class="btn btn-ghost" data-act="importMembers">Añadir estudiantes del archivo</button><div id="joinRequests"></div></div><p class="label">Estudiantes de este grupo (${members.size})</p><div class="panel"><p class="s" style="margin-bottom:10px">Añade o retira estudiantes. Solo quienes estén en esta lista podrán entrar al contenido del curso.</p>${students.length?students.map(u=>`<div class="urow"><span class="avatar">${ini(u.name)}</span><span class="body"><strong>${esc(u.name)}</strong><br><span class="s">${esc(u.email)}</span>${directoryCode(u)}</span><button class="btn ${members.has(u.id)?'btn-ghost':'btn-green'} btn-sm" data-act="courseMember" data-uid="${u.id}" data-add="${members.has(u.id)?'0':'1'}">${members.has(u.id)?'Quitar':'Añadir'}</button></div>`).join(''):empty('Todavía no hay estudiantes registrados.')}</div>`:''}`;
   },
 
   noCourse(){
@@ -2796,7 +2808,7 @@ const VIEWS={
     const l=[...S.users].sort((a,b)=>(a.enrolled===b.enrolled?0:a.enrolled?1:-1)||(a.name||'').localeCompare(b.name||''));
     return top('Usuarios','home')+(isAdmin()?legacyPanel():'')+`<p class="note">El acceso a los contenidos se concede desde cada curso, en la sección «Estudiantes de este grupo».${isAdmin()?' Como administrador también puedes asignar el rol de docente.':''}</p>
       ${l.map(u=>{ const me=u.id===S.user.uid, st=u.role==='estudiante';
-        return `<div class="urow"><span class="avatar">${ini(u.name)}</span><span class="body"><strong>${esc(u.name)}</strong><br><span style="font-size:13px;color:var(--soft);font-weight:600;word-break:break-all">${esc(u.email)}</span></span>
+        return `<div class="urow"><span class="avatar">${ini(u.name)}</span><span class="body"><strong>${esc(u.name)}</strong><br><span style="font-size:13px;color:var(--soft);font-weight:600;word-break:break-all">${esc(u.email)}</span>${directoryCode(u)}</span>
           ${isAdmin()&&!me?`<select data-chg="urole" data-id="${u.id}" aria-label="Rol"><option value="estudiante" ${u.role==='estudiante'?'selected':''}>Estudiante</option><option value="docente" ${u.role==='docente'?'selected':''}>Docente</option>${u.role==='admin'?'<option value="admin" selected>Administrador</option>':''}</select>`:chip(ROLE[u.role],'pu')}
           ${st?chip('Estudiante','pu'):chip('Acceso de docente','ok')}</div>`; }).join('')||empty('Aún no hay usuarios.')}`;
   }
@@ -3680,6 +3692,12 @@ const ACT={
     toast('Curso creado. Ahora puedes añadir estudiantes y contenidos.'); go('curso');
   })}),
   saveProfile:safe(async()=>{const name=$('#profileName').value.trim();if(!name||name.length>100)throw Error('Escribe un nombre válido.');const f=$('#profilePhoto').files[0];const data={name};if(f){if(!f.type.startsWith('image/'))throw Error('Selecciona una imagen.');if(f.size>8*1024*1024)throw Error('La imagen supera 8 MB.');const url=URL.createObjectURL(f);try{const img=new Image();img.src=url;await img.decode();const cv=document.createElement('canvas');cv.width=cv.height=160;const ctx=cv.getContext('2d'),side=Math.min(img.width,img.height);ctx.drawImage(img,(img.width-side)/2,(img.height-side)/2,side,side,0,0,160,160);data.photo=cv.toDataURL('image/jpeg',.8);}finally{URL.revokeObjectURL(url);}}await updateDoc(dref('users',S.user.uid),data);toast('Perfil actualizado');}),
+  copyDirectoryCode:safe(async el=>{
+    const code=el.dataset.code;
+    if(!isStaff()||!S.users.some(u=>['estudiante','docente'].includes(u.role)&&u.shortCode===code&&/^[A-Z0-9]{6}$/.test(code)))throw Error('Código no disponible.');
+    try{await navigator.clipboard.writeText(code);toast('Código copiado');}
+    catch(_){toast('Selecciona el código y cópialo manualmente.');}
+  }),
   copyMyCode:safe(async()=>{if(!S.profile.shortCode)throw Error('El código todavía no está disponible.');if(!navigator.clipboard)throw Error('El navegador no permite copiar.');await navigator.clipboard.writeText(S.profile.shortCode);toast('Código copiado');}),
   copyCourseCode:safe(async el=>{if(!el.dataset.id)throw Error('El código todavía no está disponible.');if(!navigator.clipboard)throw Error('El navegador no permite copiar.');await navigator.clipboard.writeText(el.dataset.id);toast('Código copiado');}),
   addMemberCode:safe(async()=>{if(!canManageActiveCourse()) throw Error('No tienes permiso.'); const uid=$('#memberCode').value.trim().toUpperCase(); const u=S.users.find(x=>x.shortCode===uid); if(!u) throw Error('Código no encontrado.'); await updateDoc(dref('courses',activeCourse().id),{memberUids:[...new Set([...(activeCourse().memberUids||[]),u.id])],updatedAt:Date.now()}); toast('Persona añadida');}),
