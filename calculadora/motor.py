@@ -21,7 +21,7 @@ def require(ok, msg="La notación no está admitida. Usa los botones del teclado
         raise MathProblem(msg)
 
 def L(e):
-    return sp.latex(e, mul_symbol="dot", fold_short_frac=False)
+    return sp.latex(e, mul_symbol="dot", fold_short_frac=False, symbol_names={d:d.name for d in e.atoms(sp.Dummy)} if isinstance(e,sp.Basic) else {})
 
 def text(e):
     return str(e).replace("**", "^")
@@ -31,7 +31,7 @@ def step(title, explanation, formula=""):
 
 def result(problem, method, steps, answer, description, check, state="exacto"):
     return {"interpretacion": description, "problema_latex": problem, "metodo": method,
-            "pasos": steps[:42], "resultado_latex": answer, "resultado_texto": description,
+            "pasos": steps if len(steps)<=210 else steps[:195]+[step("Desarrollo abreviado","Se omiten algunos pasos intermedios por la extensión del problema.")]+steps[-14:], "resultado_latex": answer, "resultado_texto": description,
             "comprobacion": check, "estado": state}
 
 def group(s, i, left="{", right="}"):
@@ -92,6 +92,11 @@ CONSTANTS = {"pi": sp.pi, "e": sp.E, "E": sp.E, "oo": sp.oo}
 VAR = set("abcdefghijklmnopqrstuvwxyz") - {"e"}
 MATH_COMMANDS = set(FUNCTIONS) | set(ALIASES) | {"pi", "infty", "oo"}
 
+def math_arg(s,i):
+    while i<len(s) and s[i].isspace():i+=1
+    if i<len(s) and s[i].isalnum():return s[i],i+1
+    return group(s,i)
+
 def normalize(s, depth=0):
     require(depth < 24, "La expresión tiene demasiados niveles.")
     out = []
@@ -108,8 +113,8 @@ def normalize(s, depth=0):
             name = m[1]
             i += len(m[0])
             if name in ("frac", "dfrac", "tfrac"):
-                a, j = group(s, i)
-                b, i = group(s, j)
+                a, j = math_arg(s, i)
+                b, i = math_arg(s, j)
                 out += ["((", normalize(a, depth+1), ")/(", normalize(b, depth+1), "))"]
             elif name == "sqrt":
                 while i < len(s) and s[i].isspace():
@@ -117,7 +122,7 @@ def normalize(s, depth=0):
                 idx = None
                 if i < len(s) and s[i] == "[":
                     idx, i = group(s, i, "[", "]")
-                a, i = group(s, i)
+                a, i = math_arg(s, i)
                 if idx is None:
                     out += ["sqrt(", normalize(a, depth+1), ")"]
                 else:
@@ -472,21 +477,21 @@ def verified_zero(e):
 def safe_real_log(F,x):
     # En intervalos reales donde u no es cero, d ln|u|/dx=u'/u.
     if F is None: return F
-    return F.replace(lambda e:e.func==sp.log and len(e.args)==1 and e.args[0].has(x) and e.args[0].is_real is True,
+    return F.replace(lambda e:e.func==sp.log and len(e.args)==1 and e.args[0].has(x) and (e.args[0].is_real is True or (x.is_Dummy and e.args[0]==x)),
                      lambda e:sp.log(sp.Abs(e.args[0])))
 
 def integ_format(f,x):
-    return r"\int "+L(f)+r"\,d"+L(x)
+    return r"\int "+(par(f) if f.is_Add else L(f))+r"\,d"+L(x)
 
-def integral_tree(rule,steps,depth=0):
+def original_tree(rule,steps,depth=0):
     """Traduce el árbol de reglas reales de SymPy; no inventa procedimientos."""
-    if rule is None or len(steps)>=32 or depth>15:
+    if rule is None or len(steps)>=190 or depth>25:
         return
     name=type(rule).__name__
     f=rule.integrand; x=rule.variable
     def I(a=f,v=x): return integ_format(a,v)
     def put(title,desc,formula=""):
-        if len(steps)<32: steps.append(step(title,desc,formula))
+        if len(steps)<190: steps.append(step(title,desc,formula))
     def rec(r): integral_tree(r,steps,depth+1)
     def F(r):
         try: return safe_real_log(r.eval(),r.variable)
@@ -568,6 +573,214 @@ def integral_tree(rule,steps,depth=0):
             for s in many: rec(s)
         put("Aplicar identidad simbólica","SymPy identifica una antiderivada mediante una regla interna; esta regla no tiene un desglose pedagógico completo.",eq())
 
+def par(e):
+    return r"\left("+L(e)+r"\right)"
+
+def partial_work(f,x,put):
+    if not f.is_rational_function(x):return False
+    n,d=sp.fraction(sp.cancel(f))
+    if not d.has(x) or (d.free_symbols|n.free_symbols)-{x}:return False
+    if sp.degree(d,x)>6:return False
+    q,r=sp.div(n,d,x)
+    if q:
+        put("Dividir antes de descomponer","El grado del numerador alcanza al del denominador. Divide los términos principales y resta cada múltiplo del divisor hasta obtener un resto de grado menor.",L(n)+"="+par(q)+par(d)+"+"+par(r))
+        v=n
+        for t in sp.Add.make_args(q) if not q.is_Add else q.as_ordered_terms():
+            w=sp.expand(v-t*d)
+            put("Restar el múltiplo del divisor","El producto elimina el término de mayor grado del dividendo actual.",L(v)+"-"+par(t)+par(d)+"="+L(w))
+            v=w
+        put("Separar el cociente del resto","Divide la igualdad entre el denominador original.",L(f)+"="+L(q)+r"+\frac{"+L(r)+"}{"+L(d)+"}")
+    if r==0:return True
+    roots=sp.roots(d,x)
+    if sum(roots.values())!=sp.degree(d,x) or not all(z.is_Rational for z in roots):return bool(q)
+    if len(roots)<2 and not q:return False
+    if sp.degree(d,x)==2:
+        a0,b0,c0=sp.Poly(d,x).all_coeffs()
+        if b0==0 and a0==1 and c0<0:
+            put("Aplicar la diferencia de cuadrados","Ambos términos son cuadrados y están separados por una resta. Multiplicar la suma por la diferencia cancela los términos cruzados.",L(d)+"="+L(x)+"^2-"+par(sp.sqrt(-c0))+r"^2="+par(x-sp.sqrt(-c0))+par(x+sp.sqrt(-c0)))
+        else:
+            disc=b0*b0-4*a0*c0
+            put("Determinar los ceros del divisor","Usa la fórmula cuadrática. Cada raíz aporta un factor lineal y se conserva el coeficiente principal.",L(x)+r"=\frac{-"+par(b0)+r"\pm\sqrt{"+par(b0)+"^2-4"+par(a0)+par(c0)+"}}{2"+par(a0)+r"}=\frac{"+L(-b0)+r"\pm "+L(sp.sqrt(disc))+"}{"+L(2*a0)+"}")
+    put("Elegir fracciones parciales","El resto tiene grado menor que el divisor y este se descompone en factores lineales. Al separar los factores obtendremos logaritmos o potencias fáciles de integrar.",L(d)+"="+L(sp.factor(d)))
+    put("Conservar las restricciones","Los ceros del denominador quedan excluidos de la fracción original, incluso cuando los usemos después en una identidad polinómica.",r",\quad ".join(L(x)+r"\ne "+L(z) for z in roots))
+    terms=[];coeff=[]
+    for z,m in roots.items():
+        for k in range(1,m+1):
+            A=sp.Symbol(chr(65+len(terms)));t=(x-z)**k
+            terms.append((A,t,z,k));coeff.append(sp.cancel(d/t))
+    put("Asignar los numeradores","A cada factor lineal le corresponde un numerador constante. Para un factor repetido se incluyen todas sus potencias hasta la multiplicidad que aparece en el divisor.",L(r/d)+"="+ "+".join(r"\frac{"+L(a)+"}{"+L(t)+"}" for a,t,_,_ in terms))
+    poly=sum(a*b for (a,*_),b in zip(terms,coeff))
+    put("Eliminar el denominador común","Multiplica ambos lados por el denominador completo. En cada término se cancela su propio divisor y quedan los demás factores.",L(r)+"="+ "+".join(L(a)+par(sp.factor(b)) for (a,*_),b in zip(terms,coeff)))
+    known={}
+    for (a,t,z,k),b in zip(terms,coeff):
+        if k!=roots[z]:continue
+        val=b.subs(x,z);num=r.subs(x,z)
+        if len(terms)<=5:
+            put("Evaluar en la raíz "+text(z),"Reemplaza la variable en cada factor que quedó después de eliminar denominadores. Los productos con cero se anulan.",L(num)+"="+"+".join(L(t[0])+par(k.subs(x,z)) for t,k in zip(terms,coeff)))
+        put("Aislar "+L(a),"La igualdad de polinomios se cumple también en esta raíz. Al sustituirla se anulan los demás términos. Divide por el coeficiente que queda.",L(x)+"="+L(z)+r"\quad\Rightarrow\quad "+L(num)+"="+par(val)+L(a)+r"\quad\Rightarrow\quad "+L(a)+r"=\frac{"+L(num)+"}{"+L(val)+"}="+L(num/val))
+        known[a]=num/val
+    left=[a for a,*_ in terms if a not in known]
+    if left:
+        diff=sp.Poly(sp.expand(poly.subs(known)-r),x)
+        put("Igualar coeficientes","Para que la diferencia sea cero para todo valor de la variable, el coeficiente de cada potencia debe ser cero.",L(diff.as_expr())+"=0")
+        eqs=[c for c in diff.all_coeffs() if c!=0]
+        put("Resolver las incógnitas restantes","Las columnas de la matriz siguen el orden de las incógnitas que se muestra aquí.",L(sp.Tuple(*left))+r"\qquad "+r",\quad ".join(L(c)+"=0" for c in eqs))
+        M,B=sp.linear_eq_to_matrix(eqs,left)
+        put("Construir la matriz aumentada","Cada fila corresponde a una ecuación. La última columna recoge el término independiente.",L(M.row_join(B)))
+        rows=[];rref_steps(M.row_join(B),len(left),rows)
+        for row in rows:put(row['titulo'],row['explicacion'],row['latex'])
+        known.update(sp.solve(eqs,left,dict=True)[0])
+    out=sum(known[a]/t for a,t,*_ in terms)
+    put("Sustituir los coeficientes","Coloca cada valor en su fracción. Comprueba la suma reduciéndola al denominador común.",L(r/d)+"="+L(out))
+    return True
+
+def integral_tree(rule,steps,depth=0,source=None):
+    if rule is None:return
+    if len(steps)>=175 or depth>25:
+        if not any(i['titulo']=='Desarrollo abreviado' for i in steps):
+            steps.append(step('Desarrollo abreviado','La expresión es muy extensa. Algunas ramas se resumen para mantener la página fluida.'))
+        return
+    name=type(rule).__name__;x=rule.variable;f=rule.integrand if source is None else source
+    def put(t,d,s=""):
+        if len(steps)<190:steps.append(step(t,d,s))
+    def I(a=f,v=x):return integ_format(a,v)
+    def F(r):return safe_real_log(r.eval(),r.variable)
+    def rec(r,s=None):integral_tree(r,steps,depth+1,s)
+    if name=='AlternativeRule':
+        rec(rule.alternatives[0],f);return
+    y=F(rule);X=L(x);dx=r"\,d"+X
+    if name=='AddRule':
+        put("Usar la linealidad","Los términos están sumados. Podemos integrar cada uno y conservar su signo porque la derivada de una suma se calcula término a término.",I()+"="+r"+".join(r"\left("+I(a.integrand)+r"\right)" for a in rule.substeps))
+        for j,a in enumerate(rule.substeps):
+            put("Término "+str(j+1),"Trabaja solo con este sumando. Al final reuniremos las primitivas.",I(a.integrand))
+            rec(a)
+        put("Reunir las primitivas","Suma los resultados con sus signos, quita los paréntesis y reduce los términos semejantes.","+".join(par(F(a)) for a in rule.substeps)+"="+L(y))
+    elif name=='ConstantTimesRule':
+        c=rule.constant;h=rule.other
+        if sp.cancel(f-c*h)!=0:h=sp.cancel(f/c)
+        if sp.cancel(rule.substep.integrand-h)!=0:
+            put("Preparar el diferencial","Para obtener el factor que exige la derivada interior, multiplica dentro y compensa fuera con el factor inverso. El producto no cambia.",L(f)+"="+par(c)+par(h))
+        put("Sacar la constante","Este número multiplica a todo el integrando y no depende de la variable. Lo conservamos fuera hasta terminar la integral.",I()+"="+par(c)+r"\left["+I(h)+r"\right]")
+        rec(rule.substep,h)
+        inner=F(rule.substep)
+        if inner.is_Add and len(inner.args)<=6:
+            put("Distribuir el factor","Multiplica cada sumando por la constante que quedó fuera. Conserva los signos dentro de los paréntesis.",par(c)+par(inner)+"="+"+".join(par(c)+par(v) for v in inner.as_ordered_terms()))
+        elif inner.is_Mul and inner.as_coeff_Mul()[0]!=1:
+            k,w=inner.as_coeff_Mul()
+            put("Agrupar los coeficientes","Reúne los factores numéricos antes de multiplicar por la parte variable.",par(c)+par(k)+par(w)+"="+par(c*k)+par(w))
+        put("Recuperar el factor exterior","Multiplica la primitiva por el coeficiente reservado. Multiplica los numeradores y denominadores y cancela factores comunes cuando los haya.",par(c)+r"\cdot "+par(F(rule.substep))+"="+L(y))
+    elif name=='URule':
+        g=rule.u_func;u=rule.u_var;U=L(u);d=sp.diff(g,x);h=rule.substep.integrand
+        put("Elegir sustitución","La expresión interior aparece dentro de otra función. Su derivada permite absorber parte del integrando y escribir lo restante en una sola variable. Es la regla de la cadena en sentido inverso.",U+"="+L(g))
+        put("Derivar la expresión interior","Deriva cada término. Los términos constantes desaparecen y para una potencia se multiplica por el exponente y se le resta uno.",r"\frac{d"+U+"}{d"+X+"}="+r"\frac{d}{d"+X+"}"+par(g)+"="+L(d))
+        if g.is_polynomial(x) and 1<sp.degree(g,x)<=10:
+            raw=[]
+            for (k,),c in sp.Poly(g,x).terms():
+                raw.append(par(c)+r"\cdot "+str(k)+X+"^{"+str(k-1)+"}" if k>1 else L(c) if k==1 else "0")
+            put("Desarrollar la derivada término a término","Baja el exponente, conserva el coeficiente y resta uno al exponente. El término independiente aporta cero.","+".join(raw)+"="+L(d))
+        put("Formar el diferencial","Multiplica la igualdad por el diferencial de la variable original. Identifica el bloque completo que vas a reemplazar.","d"+U+"="+L(d)+dx)
+        rest=h.subs(u,g)
+        if not verified_zero(f-rest*d):
+            put("Cambio condicionado","No se pudo certificar la equivalencia del cambio en todo el dominio. Se muestra la primitiva simbólica sin afirmar pasos algebraicos inciertos.",I()+"="+L(y))
+            return
+        if d.is_Mul and d.as_coeff_Mul()[0]!=1:
+            k,w=d.as_coeff_Mul()
+            put("Despejar el bloque diferencial","Divide ambos miembros por el coeficiente de la derivada. El factor inverso no desaparece al cambiar de variable.",L(w)+dx+r"=\frac{d"+U+"}{"+L(k)+"}="+par(1/k)+"d"+U)
+        put("Separar el factor necesario","Divide el integrando por la derivada interior para identificar el factor restante. La siguiente multiplicación permite verificar la separación sin dividir en los ceros de la derivada.",L(f)+"="+par(rest)+r"\cdot "+par(d))
+        put("Cambiar todas las apariciones","El bloque marcado se convierte en el nuevo diferencial. El resto se escribe en la variable auxiliar.",r"\int "+par(rest)+r"\underbrace{"+L(d)+dx+"}_{d"+U+"}="+I(h,u))
+        rec(rule.substep)
+        put("Deshacer el cambio","Ya se integró respecto de la variable auxiliar. Sustituye su definición en la primitiva, sin volver a multiplicar por la derivada.",L(F(rule.substep))+r"\quad\xrightarrow{"+U+"="+L(g)+r"}\quad "+L(y))
+    elif name=='PartsRule':
+        a=rule.u;b=rule.dv;v=F(rule.v_step);d=sp.diff(a,x)
+        why="El factor polinómico pierde un grado al derivarlo." if a.is_polynomial(x) else "La derivada del logaritmo elimina el logaritmo." if a.func==sp.log else "Al derivar el primer factor y tomar una primitiva del segundo se obtiene una integral que podemos resolver."
+        put("Elegir integración por partes",why+" Se aprovecha la derivada de un producto. Si aparece una sola función, el segundo factor puede ser 1.",L(f)+"="+par(a)+par(b))
+        put("Deducir la fórmula","Integra la regla del producto y pasa la integral de v du al otro lado. De ahí viene el signo menos.",r"d(uv)=u\,dv+v\,du\quad\Rightarrow\quad\int u\,dv=uv-\int v\,du")
+        put("Asignar los factores","Elige como u el factor que vas a derivar y agrupa el otro junto al diferencial.",r"u="+L(a)+r",\qquad dv="+L(b)+dx)
+        put("Obtener du","Deriva únicamente el primer factor y conserva el diferencial.",r"du=\frac{d}{d"+X+"}"+par(a)+dx+"="+L(d)+dx)
+        put("Obtener v","Integra el segundo factor. Basta elegir una primitiva, pues la constante global se añade al final de una integral indefinida.",r"v="+I(b))
+        rec(rule.v_step)
+        put("Sustituir antes de simplificar","Forma el producto uv. En la integral que se resta multiplica v por la derivada de u.",I()+"="+par(a)+par(v)+r"-\int "+par(v)+par(d)+dx)
+        put("Simplificar los productos","Multiplica los factores y conserva el signo menos delante de toda la integral restante.",L(a*v)+"-"+I(v*d))
+        rec(rule.second_step)
+        z=F(rule.second_step)
+        put("Distribuir el signo menos","Resta toda la primitiva obtenida. Al quitar el paréntesis cambia el signo de cada sumando interior.",L(a*v)+"-"+par(z)+"="+L(y))
+    elif name=='CyclicPartsRule':
+        put("Reconocer un ciclo","Al derivar el seno o el coseno se alternan ambas funciones, y la exponencial conserva su forma al integrarla. Llamaremos I a la integral para poder despejarla cuando reaparezca.","I="+I())
+        total=sp.S.Zero
+        for j,r in enumerate(rule.parts_rules):
+            v=F(r.v_step);d=sp.diff(r.u,x)
+            put("Aplicar partes por "+str(j+1)+".ª vez","Usa la función trigonométrica como u y la exponencial como parte de dv. Deriva la primera e integra la segunda.", "u="+L(r.u)+r",\quad dv="+L(r.dv)+dx+r",\quad du="+L(d)+dx+r",\quad v="+L(v))
+            put("Reemplazar en la fórmula","Resta la integral del producto de v por la derivada de u.",I(r.u*r.dv)+"="+par(r.u)+par(v)+"-"+I(v*d))
+            total+=(-1)**j*r.u*v
+            put("Sustituir en la integral inicial","Conserva el signo que precedía a la integral sustituida y distribúyelo sobre los dos términos.", "I="+L(total)+("+" if j%2 else "-")+I(v*d))
+        c=rule.coefficient
+        put("Reconocer la integral inicial","La integral restante es un múltiplo de I. Pasa ese múltiplo al primer miembro y saca I como factor común.", "I="+L(total)+"+"+par(c)+r"I\quad\Rightarrow\quad (1-"+par(c)+")I="+L(total))
+        put("Despejar la integral","Divide los dos miembros por el coeficiente de I y distribuye el denominador.",r"I=\frac{"+L(total)+"}{"+L(1-c)+"}="+L(y))
+    elif name=='ArctanRule' and (rule.c/rule.b).is_positive:
+        a,b,c=rule.a,rule.b,rule.c;k=sp.sqrt(c/b);t=sp.Symbol('t' if X!='t' else 's',real=True);T=L(t)
+        put("Buscar la forma de la arcotangente","La suma de un cuadrado y una constante positiva en el denominador sugiere la derivada de la arcotangente. Necesitamos dejar un 1 como término independiente.",r"\frac{d}{d"+T+r"}\arctan("+T+r")=\frac{1}{1+"+T+"^2}")
+        put("Factorizar el término independiente","Divide ambos términos del denominador por la constante y escríbela como factor exterior.",L(b*x*x+c)+"="+par(c)+r"\left[1+\left(\frac{"+X+"}{"+L(k)+r"}\right)^2\right]")
+        put("Ajustar la escala","El nuevo argumento debe ser la raíz del término cuadrático normalizado. Despeja la variable y deriva.",T+"="+L(x/k)+r",\quad "+X+"="+L(k*t)+r",\quad d"+X+"="+L(k)+"\\,d"+T)
+        put("Reunir los factores","El numerador se multiplica por el factor del diferencial y se divide por la constante extraída del denominador.",I()+"="+r"\frac{"+par(a)+par(k)+"}{"+L(c)+"}"+I(1/(1+t*t),t))
+        put("Integrar y deshacer el cambio","Aplica la identidad inicial y sustituye el argumento por su expresión original.",L(a*k/c*sp.atan(t))+"\\quad\\longrightarrow\\quad "+L(y))
+    elif name=='PowerRule':
+        n=rule.exp
+        put("Reconocer la potencia","La base es la variable y el exponente es constante. Para invertir la derivada de una potencia aumentamos el exponente en una unidad. Esta regla exige que el nuevo exponente sea distinto de cero.",L(f)+"="+X+"^{"+L(n)+"}")
+        put("Calcular el nuevo exponente","Suma uno antes de dividir. Si el exponente es fraccionario, usa el mismo denominador.", "n+1="+par(n)+"+1="+L(n+1))
+        if n.is_Rational and n.q!=1:
+            put("Mostrar la suma de fracciones","Expresa la unidad con el mismo denominador y suma los numeradores.",L(n)+r"+\frac{"+str(n.q)+"}{"+str(n.q)+r"}=\frac{"+str(n.p)+"+"+str(n.q)+"}{"+str(n.q)+"}="+L(n+1))
+        put("Dividir para compensar la derivada","Al derivar, el nuevo exponente bajaría como factor. Dividir por ese mismo número lo cancela.",I()+r"=\frac{"+X+"^{"+L(n+1)+"}}{"+L(n+1)+"}="+L(y))
+        if n.is_Rational and n.q!=1:
+            put("Invertir el divisor","Dividir por una fracción equivale a multiplicar por su recíproco.",r"\frac{"+X+"^{"+L(n+1)+"}}{"+L(n+1)+"}="+par(1/(n+1))+r"\cdot "+par(x**(n+1))+"="+L(y))
+    elif name=='ReciprocalRule':
+        base=rule.base
+        put("Reconocer el caso logarítmico","El exponente es −1. Sumar uno daría cero y la regla de potencia exigiría dividir entre cero.",L(f)+"="+par(base)+"^{-1}")
+        put("Aplicar la derivada del logaritmo","La derivada del denominador es uno. El valor absoluto permite trabajar tanto en intervalos positivos como negativos sin incluir los ceros.",r"\frac{d}{d"+X+r"}\ln\left|"+L(base)+r"\right|=\frac{"+L(sp.diff(base,x))+"}{"+L(base)+"}")
+        put("Leer la identidad al revés","La función cuya derivada acabamos de reconocer es una primitiva.",I()+"="+L(y))
+    elif name=='RewriteRule':
+        h=rule.rewritten
+        if partial_work(f,x,put):put("Preparar la integración","Agrupa las constantes comunes para integrar las fracciones por separado.",L(f)+"="+L(h))
+        elif f.is_Pow and f.exp==2 and f.base.func in (sp.sin,sp.cos):
+            a=f.base.args[0]
+            put("Reducir la potencia trigonométrica","La fórmula del ángulo doble permite eliminar el cuadrado. Despeja la potencia y divide entre dos.",r"\cos(2t)=1-2\sin^2(t)=2\cos^2(t)-1")
+            put("Sustituir el ángulo","Distribuye la división entre dos para obtener una constante y una función trigonométrica.",L(f)+"="+L(h))
+        else:
+            put("Transformar antes de integrar","Se busca una forma con términos más simples. La igualdad se usa dentro del dominio de la expresión original.",L(f)+"="+L(h))
+        rec(rule.substep)
+    elif name=='SqrtQuadraticRule' and rule.b==0 and rule.c==-1 and rule.a.is_positive:
+        a=rule.a;A=sp.sqrt(a);T=sp.Symbol('theta',real=True)
+        put("Elegir sustitución trigonométrica","Una diferencia de cuadrados bajo la raíz sugiere usar el seno. Así la identidad pitagórica convertirá el radicando en un cuadrado perfecto.",L(a)+"="+par(A)+"^2"+r",\qquad 1-\sin^2\theta=\cos^2\theta")
+        put("Elegir el intervalo","En este intervalo el seno tiene inversa y el coseno es no negativo. Esto permite extraer la raíz sin cambiar de signo.",X+"="+L(A*sp.sin(T))+r",\qquad -\pi/2\leq\theta\leq\pi/2")
+        put("Derivar el cambio","La constante se conserva y la derivada del seno es el coseno.","d"+X+"="+L(A*sp.cos(T))+r"\,d\theta")
+        put("Elevar al cuadrado y factorizar","Eleva ambos factores al cuadrado y saca el factor común.",L(a-x*x)+"="+L(a)+"-"+L(a*sp.sin(T)**2)+"="+L(a)+r"(1-\sin^2\theta)")
+        put("Extraer la raíz","La raíz de un cuadrado es su valor absoluto. El intervalo elegido permite eliminarlo.",r"\sqrt{"+L(a*sp.cos(T)**2)+"}="+L(A)+r"|\cos\theta|="+L(A*sp.cos(T)))
+        put("Multiplicar por el diferencial","Aparecen dos factores iguales, uno de la raíz y otro del diferencial.",r"\int "+par(A*sp.cos(T))+par(A*sp.cos(T))+r"\,d\theta="+I(a*sp.cos(T)**2,T))
+        put("Reducir el cuadrado","Despeja el cuadrado del coseno de la identidad del ángulo doble.",r"\cos(2\theta)=2\cos^2\theta-1\quad\Rightarrow\quad\cos^2\theta=\frac{1+\cos(2\theta)}2")
+        put("Separar los sumandos","Extrae la constante y aplica linealidad.",L(a/2)+r"\left[\int 1\,d\theta+\int\cos(2\theta)\,d\theta\right]")
+        put("Compensar la derivada del ángulo","Al derivar el seno del doble del ángulo aparece un 2. Divide entre 2 para cancelarlo.",r"\int\cos(2\theta)\,d\theta=\frac{\sin(2\theta)}{2}")
+        put("Distribuir la constante","Multiplica ambos términos por el coeficiente exterior.",L(a/2)+r"\left(\theta+\frac{\sin(2\theta)}2\right)="+L(a*T/2+a*sp.sin(2*T)/4))
+        put("Recuperar el ángulo","Despeja el seno, aplica su inversa y usa la raíz que ya simplificamos.",r"\theta="+L(sp.asin(x/A))+r",\quad\sin\theta="+L(x/A)+r",\quad\cos\theta="+L(sp.sqrt(a-x*x)/A))
+        put("Eliminar el ángulo doble","Sustituye seno y coseno. El producto de los dos denominadores cancela el cuadrado de la constante.",r"\sin(2\theta)=2\sin\theta\cos\theta=2"+par(x/A)+par(sp.sqrt(a-x*x)/A))
+        put("Simplificar la primitiva","Sustituye los dos resultados anteriores y reduce los coeficientes.",par(a/2)+par(sp.asin(x/A))+"+"+par(a/4)+r"\cdot 2"+par(x/A)+par(sp.sqrt(a-x*x)/A)+"="+L(y))
+    elif name in ('SinRule','CosRule','ExpRule','ConstantRule','ArctanRule','ArcsinRule','Sec2Rule','Csc2Rule'):
+        why={'SinRule':'La derivada del coseno es el negativo del seno. Al anteponer otro signo menos, ambos signos se cancelan.','CosRule':'La derivada del seno es el coseno. Por eso elegimos el seno como primitiva.','ExpRule':'Al derivar una exponencial natural de argumento lineal aparece la pendiente del argumento. La primitiva compensa ese factor.','ConstantRule':'El integrando no cambia con la variable. Multiplicarlo por la variable produce una función lineal cuya pendiente es la constante original.','ArctanRule':'Un denominador con suma de cuadrados se puede normalizar a la forma 1 + t², que corresponde a la derivada del arcotangente.','ArcsinRule':'Una raíz de la forma √(1 − t²) en el denominador sugiere la derivada del arcoseno.'}.get(name,'Busca la función trigonométrica cuya derivada reproduce este integrando.')
+        put("Reconocer una derivada conocida",why,r"\frac{d}{d"+X+"}"+par(y)+"="+L(f))
+        put("Tomar la primitiva","Lee la identidad anterior de derecha a izquierda para realizar la integración.",I()+"="+L(y))
+    else:
+        original_tree(rule,steps,depth)
+
+def algebra_inicio(expr,f,x,steps):
+    if not expr.is_rational_function(x):return
+    n,d=sp.fraction(expr)
+    if not d.has(x) or (n.free_symbols|d.free_symbols)-{x}:return
+    n,d=sp.expand(n),sp.expand(d)
+    if not (n.is_polynomial(x) and d.is_polynomial(x)) or max(sp.degree(n,x),sp.degree(d,x))>9:return
+    common=sp.gcd(n,d)
+    if not common.has(x):return
+    a,b=sp.cancel(n/common),sp.cancel(d/common)
+    steps.append(step("Buscar factores comunes","Factoriza ambos polinomios antes de dividir. Solo se pueden cancelar factores que multipliquen a todo el numerador y a todo el denominador.",L(n)+"="+par(common)+par(a)+r",\qquad "+L(d)+"="+par(common)+par(b)))
+    steps.append(step("Cancelar sin perder el dominio","El factor común dividido por sí mismo vale uno únicamente donde es distinto de cero. Conserva esa restricción también en la primitiva.",r"\frac{"+par(common)+par(a)+"}{"+par(common)+par(b)+"}="+L(f)+r",\quad "+L(common)+r"\ne 0"))
+
 def antiderivative(P,x):
     f=simplify(P.expr)
     steps=[]
@@ -577,7 +790,14 @@ def antiderivative(P,x):
         tree=integral_steps(f,x)
         raw=tree.eval()
         if raw is not None and not raw.has(sp.Integral):
-            integral_tree(tree,steps)
+            try:
+                try:algebra_inicio(P.expr,f,x,steps)
+                except (TypeError,ValueError,sp.PolynomialError):pass
+                if not steps and L(P.expr)!=L(f) and P.expr!=f and not (P.expr.is_Mul and sp.S.One in P.expr.args):
+                    steps.append(step("Preparar el integrando","Simplifica los productos, signos o cocientes antes de buscar una regla. Mantén todas las restricciones de la expresión inicial.",L(P.expr)+"="+L(f)))
+                integral_tree(tree,steps)
+            except Exception:
+                steps=[step("Desarrollo parcial","No se pudo desglosar esta combinación de reglas. Se conserva el cálculo simbólico.",integ_format(f,x)+"="+L(raw))]
         else:
             raw=None
     except Exception:
@@ -608,8 +828,18 @@ def solve_integral(P,x,lo,hi,symbols):
     if lo is None and hi is None:
         if F.has(sp.Integral):
             return result(integ_format(P.expr,x),"Integración simbólica",steps,L(F),"No se encontró una antiderivada explícita.",check,"no_resuelto")
-        steps.append(step("Añadir la constante de integración","Incluye una constante arbitraria por cada intervalo conectado del dominio.",L(F)+"+C"))
+        steps.append(step("Añadir la constante de integración","La derivada de cualquier constante es cero. Por eso todas las primitivas de un mismo intervalo difieren en una constante. Las constantes de los pasos anteriores se reúnen en una sola.",L(F)+"+C"))
         if checked:
+            if F.is_Add and len(F.args)<=10:
+                terms=F.as_ordered_terms()
+                parts=[sp.diff(t,x) for t in terms]
+                steps.append(step("Derivar cada término para comprobar","Aplica linealidad. Los signos se conservan dentro de cada término y la constante desaparece.", "+".join(r"\frac{d}{d"+L(x)+"}"+par(t) for t in terms)+"="+ "+".join(par(t) for t in parts)))
+                if any(t.is_Mul and len([v for v in t.args if v.has(x)])==2 for t in terms):
+                    for t in terms:
+                        c,h=t.as_independent(x,as_Add=False)
+                        if h.is_Mul and len(h.args)==2:
+                            a,b=h.args
+                            steps.append(step("Desarrollar la regla del producto","Deriva el primer factor y conserva el segundo. Luego conserva el primero y deriva el segundo. El coeficiente multiplica a ambos.",r"\frac{d}{d"+L(x)+"}"+par(t)+"="+par(c)+r"\left["+par(sp.diff(a,x))+par(b)+"+"+par(a)+par(sp.diff(b,x))+r"\right]"))
             steps.append(step("Comprobar derivando","Deriva la antiderivada obtenida para recuperar el integrando.",r"\frac{d}{d"+L(x)+r"}\left("+L(F)+r"\right)="+L(f)))
         return result(integ_format(P.expr,x),"Integración simbólica y reglas de integración",steps,L(F)+"+C","Antiderivada simbólica." if checked else "Antiderivada candidata; requiere revisión.",check+" "+dom_label(P,x),"verificado" if checked else "condicionado")
     require(lo is not None and hi is not None,"Indica ambos límites de integración.")
@@ -672,16 +902,28 @@ def solve_integral(P,x,lo,hi,symbols):
         high=F.subs(x,h) if h.is_finite and D.contains(h)==True and FD.contains(h)==True else None
         if low is None or not finite(low): low=exact_limit(F,x,l,"+")
         if high is None or not finite(high): high=exact_limit(F,x,h,"-")
+        for point,value,side,label in [(h,high,"-","superior"),(l,low,"+","inferior")]:
+            if point.is_finite and D.contains(point)==True and FD.contains(point)==True and finite(F.subs(x,point)):
+                token=sp.Symbol("ZZMARK")
+                rep=L(F.xreplace({x:token})).replace("ZZMARK",par(point))
+                steps.append(step("Evaluar el extremo "+label,"Sustituye cada aparición de la variable por el extremo entre paréntesis. Calcula primero las potencias, después los productos y al final las sumas.",r"F"+par(point)+"="+rep+"="+L(value)))
+            else:
+                limit=L(point) if point.is_infinite else par(point)+"^{"+side+"}"
+                steps.append(step("Tomar el límite "+label,"La sustitución directa no es válida en este extremo. Aproxima desde el interior del tramo y analiza este límite por separado.",r"\lim_{"+L(x)+r"\to "+limit+"}"+L(F)+"="+L(value)))
         if not finite(low) or not finite(high):
             divergent=(low in (sp.oo,-sp.oo,sp.zoo) or high in (sp.oo,-sp.oo,sp.zoo))
-            steps.append(step("Comprobar los límites","Al menos un límite es infinito o no existe. No se utiliza el valor principal de Cauchy como si fuera la integral ordinaria.",r"F("+L(h)+r"^-)-F("+L(l)+r"^+)="+L(high)+"-"+L(low)))
+            steps.append(step("Comprobar los límites","Al menos un límite es infinito o no existe. No se utiliza el valor principal de Cauchy como si fuera la integral ordinaria.",L(high)+"-"+par(low)))
             return result(problem,"Integral impropia",steps,r"\text{Divergente}" if divergent else r"\text{Convergencia no determinada}","Integral impropia divergente." if divergent else "No se pudo determinar la convergencia.","Los tramos deben converger individualmente.","verificado" if divergent else "no_resuelto")
         val=simplify(high-low)
         if val.is_real is not True:
             return result(problem,"Análisis de continuidad",steps,L(sp.Integral(f,(x,orig_a,orig_b))),"No se certificó un valor real del tramo.","Se evita presentar un resultado condicionado por ramas complejas como una integral real.", "no_resuelto")
+        if high.is_Rational and low.is_Rational and (high.q!=low.q):
+            m=sp.ilcm(high.q,low.q)
+            steps.append(step("Igualar denominadores","Usa el mínimo común múltiplo y multiplica cada numerador por el mismo factor que su denominador. Resta los numeradores conservando los signos.",L(high)+"-"+par(low)+r"=\frac{"+L(m*high)+"-"+par(m*low)+"}{"+L(m)+"}="+L(val)))
         values.append(val)
-        steps.append(step("Evaluar el tramo","Resta los valores de la antiderivada; si un extremo es impropio, usa su límite lateral.",r"F("+L(h)+")-F("+L(l)+")="+L(high)+"-"+r"\left("+L(low)+r"\right)="+L(val)))
+        steps.append(step("Evaluar el tramo","Resta los valores de la antiderivada; si un extremo es impropio, usa su límite lateral.",L(high)+"-"+r"\left("+L(low)+r"\right)="+L(val)))
     ans=simplify(sum(values)*(-1 if reversed_ else 1))
+    if len(values)>1:steps.append(step("Sumar los tramos","Ya se comprobó que cada tramo converge por separado. Suma sus contribuciones antes de ajustar la orientación.","+".join(par(v) for v in values)+"="+L(simplify(sum(values)))))
     if reversed_: steps.append(step("Invertir el signo","Se intercambiaron los límites: invierte el signo del resultado.",L(ans)))
     return result(problem,"Teorema fundamental y análisis de dominio",steps,L(ans),"Valor exacto de la integral definida, sin +C.","Se comprobó la antiderivada y la continuidad o los límites laterales de cada tramo.","verificado")
 
