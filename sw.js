@@ -1,4 +1,4 @@
-const CACHE='integralab-v20261227-integrales-3';
+const CACHE='integralab-v20261227-ambiente-4';
 const PREFIX='integralab-';
 const MATH_ROOT=new URL('calculadora/',self.registration.scope);
 self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));
